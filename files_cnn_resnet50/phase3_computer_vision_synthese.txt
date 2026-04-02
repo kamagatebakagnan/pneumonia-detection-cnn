@@ -1,0 +1,396 @@
+================================================================
+PHASE 3 — COMPUTER VISION | SYNTHÈSE COMPLÈTE
+Projet : Détection de pneumonie sur radiographies pulmonaires
+Dataset : Chest X-Ray Images (5 263 images · 2 classes)
+================================================================
+
+─────────────────────────────────────────────
+1. CONCEPTS FONDAMENTAUX DU CNN
+─────────────────────────────────────────────
+CNN = Convolutional Neural Network
+
+POURQUOI PAS UN RÉSEAU DENSE CLASSIQUE ?
+  → Une image 224×224 RGB = 150 528 valeurs
+  → Un réseau dense connecterait chaque pixel à chaque neurone
+  → Explosion du nombre de paramètres → infaisable
+  → Le CNN exploite la structure spatiale de l'image
+
+LES 3 OPÉRATIONS FONDAMENTALES :
+
+  1. CONVOLUTION :
+     → Un filtre (kernel) 3×3 se déplace sur toute l'image
+     → À chaque position : multiplication pixel par pixel → somme
+     → Produit une "feature map" montrant où ce pattern est présent
+     → Filtre détecteur de bords : [[-1,0,1],[-1,0,1],[-1,0,1]]
+     → 32 filtres → 32 feature maps → 32 détecteurs différents
+
+  2. RELU (Rectified Linear Unit) :
+     → ReLU(x) = max(0, x)
+     → Les valeurs négatives deviennent 0
+     → Introduit la non-linéarité → réseau apprend des patterns complexes
+     → Sans ReLU : le réseau entier = une seule multiplication
+
+  3. MAXPOOLING :
+     → Sur chaque zone 2×2 → garder le maximum
+     → 224×224 → 112×112 → 56×56 → 28×28
+     → Réduit la taille de calcul par 4 à chaque couche
+     → Rend le réseau robuste aux petits décalages d'image
+
+HIERARCHIE DES FEATURES APPRISES :
+  Couche 1 → pixels voisins → bords et contours
+  Couche 2 → bords → formes géométriques et textures
+  Couche 3 → formes → objets médicaux (infiltrats, opacités)
+
+ANALOGIE :
+  Pixels → bords → formes → infiltrats → PNEUMONIE !
+  (comme : pixels → oreilles → tête → chat !)
+
+BATCHNORM (Batch Normalization) :
+  → Normalise les activations entre chaque couche
+  → Stabilise l'entraînement → permet des lr plus élevés
+  → Réduit le besoin de dropout
+  → Standard dans tous les CNN modernes
+
+GLOBALAVERAGEPOOLING :
+  → Remplace le Flatten classique
+  → 128 × 7 × 7 → moyenne spatiale → 128 valeurs
+  → Plus robuste que Flatten sur petits datasets
+  → Réduit drastiquement le nombre de paramètres
+
+
+─────────────────────────────────────────────
+2. PREPROCESSING DES IMAGES
+─────────────────────────────────────────────
+RESIZE :
+  → Toutes les images doivent avoir la même taille
+  → Standard : 224×224 (taille d'entrée ImageNet)
+  → Les radios ont des tailles très variables → resize obligatoire
+
+NORMALISATION :
+  → Pixels bruts : 0 à 255 → instabilité des gradients
+  → Normalisation standard ImageNet :
+    mean = [0.485, 0.456, 0.406]
+    std  = [0.229, 0.224, 0.225]
+  → pixel_normalisé = (pixel/255 - mean) / std
+  → OBLIGATOIRE pour Transfer Learning (ResNet attend ces valeurs)
+
+3 RAISONS DE NORMALISER :
+  1. Gradients stables → convergence 3-5× plus rapide
+  2. Même ordre de grandeur pour tous les pixels
+  3. Compatibilité avec les modèles pré-entraînés
+
+DATA AUGMENTATION :
+  → Crée des variations artificielles des images d'entraînement
+  → Rend le modèle robuste aux variations naturelles
+
+  TRAIN (avec augmentation) :
+    transforms.RandomHorizontalFlip(p=0.5)   ← miroir horizontal
+    transforms.RandomRotation(degrees=10)    ← rotation ±10°
+    transforms.ColorJitter(brightness=0.2)   ← luminosité variable
+    transforms.Resize((224, 224))
+    transforms.Normalize(mean, std)
+
+  TEST (sans augmentation) :
+    transforms.Resize((224, 224))
+    transforms.Normalize(mean, std)
+    → Évaluation propre et reproductible
+
+RÈGLE : Augmentation UNIQUEMENT sur le train, JAMAIS sur le test
+
+WEIGHTEDrandomsampler :
+  → Compense le déséquilibre des classes au niveau des données
+  → Donne plus de chances aux images NORMAL (classe minoritaire)
+  → Chaque batch contient ~50% NORMAL et ~50% PNEUMONIA
+  → Différent de class_weight qui agit sur la loss function
+
+  class_weights  = 1.0 / class_counts
+  sample_weights = class_weights[y_train]
+  sampler = WeightedRandomSampler(sample_weights, len(y_train))
+
+
+─────────────────────────────────────────────
+3. CNN FROM SCRATCH
+─────────────────────────────────────────────
+ARCHITECTURE :
+  Block 1 : Conv(3→32) → BN → ReLU → Conv → BN → ReLU → Pool
+  Block 2 : Conv(32→64) → BN → ReLU → Conv → BN → ReLU → Pool
+  Block 3 : Conv(64→128) → BN → ReLU → Conv → BN → ReLU → Pool
+  GlobalAvgPool → Linear(128→256) → Dropout(0.5) → Linear(256→2)
+
+PARAMÈTRES : 321 442 (léger mais efficace)
+
+RÉSULTATS :
+  AUC-ROC  : 0.9901
+  F1-macro : 0.8837
+  FN       : 123 pneumonies non détectées
+  Recall PNEUMONIA : 0.842
+  Recall NORMAL    : 0.989
+
+ENTRAÎNEMENT :
+  optimizer  = Adam(lr=1e-3, weight_decay=1e-4)
+  scheduler  = ReduceLROnPlateau(factor=0.5, patience=3)
+  epochs     = 15
+  batch_size = 32
+  criterion  = CrossEntropyLoss
+
+REDUCELRONPLATEAU :
+  → Réduit le lr de moitié si la val_loss ne s'améliore pas
+  → Stabilise l'entraînement sur les plateaux
+  → Évite les oscillations en fin d'entraînement
+
+
+─────────────────────────────────────────────
+4. TRANSFER LEARNING RESNET50
+─────────────────────────────────────────────
+RÉSEAU = ResNet50 pré-entraîné sur ImageNet
+  → 1.2 million d'images, 1000 classes
+  → 25 millions de paramètres
+  → Pré-entraîné sur des images générales (chats, voitures...)
+
+POURQUOI RESNET50 EST SUPÉRIEUR (pas grâce au nombre de paramètres) :
+  → Il a déjà appris à détecter bords, textures et formes complexes
+  → Ces compétences visuelles sont UNIVERSELLES et transférables
+  → Même depuis des images non médicales
+  → Notre CNN from scratch part de zéro avec 4 210 images
+    → insuffisant pour apprendre ces représentations profondes
+
+ANALOGIE :
+  CNN scratch  → étudiant apprenant à lire les radios
+                 sans jamais avoir vu une image de sa vie
+  ResNet50     → médecin généraliste (ImageNet) qui fait
+                 une spécialisation en radiologie (fine-tuning)
+
+STRATÉGIE EN 2 PHASES :
+
+  PHASE 1 — Classifier seulement (5 epochs, lr=1e-3) :
+  → Geler TOUTES les couches de ResNet50
+  → Entraîner seulement la nouvelle tête de classification
+  → 1 050 114 paramètres entraînables (4.3%)
+  → Rapide → évite de détruire les features pré-entraînées
+  → Résultat : AUC = 0.9838
+
+  PHASE 2 — Layer4 + classifier (10 epochs, lr=1e-4) :
+  → Dégeler layer4 (dernières couches convolutives)
+  → Fine-tuner avec lr 10× plus faible
+  → 16 014 850 paramètres entraînables (65.2%)
+  → Adapter les features visuelles aux radiographies médicales
+  → lr faible = ne pas détruire les poids pré-entraînés
+  → Résultat : AUC = 0.9983
+
+POURQUOI lr FAIBLE EN PHASE 2 :
+  → Les poids pré-entraînés sont déjà "bons"
+  → Un lr élevé les détruirait → catastrophic forgetting
+  → lr=1e-4 → ajustements fins uniquement
+
+REMPLACEMENT DU CLASSIFIER FINAL :
+  resnet.fc = nn.Sequential(
+      nn.Linear(2048, 512),
+      nn.ReLU(),
+      nn.Dropout(0.5),
+      nn.Linear(512, 2)
+  )
+  → Remplace la tête ImageNet (1000 classes) par notre tête (2 classes)
+
+
+─────────────────────────────────────────────
+5. GRAD-CAM — INTERPRÉTABILITÉ VISUELLE
+─────────────────────────────────────────────
+DÉFINITION :
+  Grad-CAM = Gradient-weighted Class Activation Mapping
+  → Visualise les zones de l'image importantes pour la prédiction
+  → "Où regarde le modèle pour décider ?"
+
+FONCTIONNEMENT :
+  1. Forward pass → obtenir les feature maps de layer4
+  2. Backward pass → calculer les gradients du score cible
+     par rapport à chaque feature map
+  3. Importance de chaque feature map = moyenne des gradients
+  4. Combiner : cam = sum(importance_k × feature_map_k)
+  5. ReLU → garder seulement les activations positives
+  6. Normaliser → heatmap entre 0 et 1
+  7. Superposer sur l'image originale
+
+INTERPRÉTATION :
+  Rouge/Jaune → zones IMPORTANTES pour la prédiction
+  Bleu        → zones IGNORÉES par le modèle
+
+RÉSULTATS SUR TON PROJET :
+  NORMAL    : le modèle regarde les structures normales
+              (cœur bien délimité, diaphragme visible, apex clair)
+  PNEUMONIE : le modèle regarde exactement les zones d'infiltrats
+              (lobe inférieur gauche, lobe supérieur droit...)
+
+VALIDATION MÉDICALE :
+  → Les zones rouges correspondent aux vraies lésions
+  → Le modèle ne "triche" pas
+  → Un radiologue confirmerait ces localisations
+  → Indispensable avant tout déploiement clinique
+
+IMPORTANCE EN MILIEU MÉDICAL :
+  → RGPD / réglementations médicales : expliquer les décisions
+  → Confiance des médecins : "je vois pourquoi il dit pneumonie"
+  → Détection des biais : si le modèle regarde le fond plutôt
+    que les poumons → problème de dataset à corriger
+
+SEUIL OPTIMAL MÉDICAL :
+  → Seuil par défaut (0.5) : FN=123, Recall PNEUMONIA=0.842
+  → Seuil optimal (~0.3)   : FN réduit, Recall >= 0.95
+  → Contexte médical : mieux vaut faire des examens supplémentaires
+    que rater une pneumonie
+  → Règle : choisir le seuil selon l'objectif MÉTIER, pas mathématique
+
+
+─────────────────────────────────────────────
+6. MÉTRIQUES EN COMPUTER VISION MÉDICALE
+─────────────────────────────────────────────
+AUC-ROC :
+  → Métrique principale en détection médicale
+  → Mesure la capacité à distinguer malade/sain
+  → Indépendante du seuil de décision
+  → 0.5 = aléatoire | 1.0 = parfait
+  → Ton projet : 0.9983 → excellent
+
+F1-MACRO :
+  → Moyenne simple du F1 sur les 2 classes
+  → Punit si le modèle ignore une classe
+  → Ton projet CNN : 0.8837 | ResNet50 : 0.9768
+
+RECALL PNEUMONIA (sensibilité) :
+  → Parmi tous les vrais cas, combien détecte-t-on ?
+  → MÉTRIQUE PRIORITAIRE en médecine
+  → Manquer une pneumonie = patient non traité = dangereux
+  → CNN : 0.842 | ResNet50 : 0.982
+
+PRECISION NORMAL (spécificité) :
+  → Parmi les patients classés sains, combien le sont vraiment ?
+  → Important mais secondaire
+  → Un faux positif → examens supplémentaires (coût modéré)
+
+FAUX NÉGATIFS (FN) :
+  → Pneumonies NON détectées → DANGEREUX
+  → CNN : 123 FN | ResNet50 : 14 FN
+  → Réduction de 88.6% grâce au Transfer Learning
+
+
+─────────────────────────────────────────────
+7. COMPARAISON FINALE
+─────────────────────────────────────────────
+                    AUC-ROC   F1-macro   FN    Recall PNEUMONIA
+CNN from Scratch  : 0.9901    0.8837    123    0.842
+ResNet50 Phase 1  : 0.9838    —          —     —
+ResNet50 Phase 2  : 0.9983    0.9768     14    0.982
+
+RÉDUCTION FN : 123 → 14 = -88.6%
+→ 109 pneumonies supplémentaires détectées
+→ En milieu hospitalier : 109 patients correctement traités
+
+POURQUOI RESNET50 GAGNE :
+  1. Pré-entraînement ImageNet → features visuelles universelles
+  2. Stratégie 2 phases → adaptation progressive aux radios
+  3. 25M paramètres bien initialisés > 321K paramètres from scratch
+  4. Grad-CAM confirme que les features apprises sont médicalement cohérentes
+
+QUAND UTILISER CHAQUE APPROCHE :
+  CNN from scratch  → peu de données, domaine très spécifique,
+                      ressources limitées, interprétabilité simple
+  Transfer Learning → meilleure option par défaut, GPU disponible,
+                      dataset < 100 000 images
+
+
+─────────────────────────────────────────────
+8. BONNES PRATIQUES COMPUTER VISION (checklist)
+─────────────────────────────────────────────
+  [ ] Explorer la distribution des classes → déséquilibre ?
+  [ ] Visualiser des exemples par classe avant de coder
+  [ ] Resize toutes les images à la même taille (224×224)
+  [ ] Normaliser avec les stats ImageNet pour Transfer Learning
+  [ ] Data augmentation sur train uniquement (pas sur test)
+  [ ] WeightedRandomSampler si classes déséquilibrées
+  [ ] Commencer par Transfer Learning (baseline forte)
+  [ ] Stratégie 2 phases : classifier d'abord, layer4 ensuite
+  [ ] Learning rate faible en Phase 2 (1e-4 ou moins)
+  [ ] Surveiller AUC-ROC (pas seulement l'accuracy)
+  [ ] Ajuster le seuil selon l'objectif médical
+  [ ] Valider avec Grad-CAM avant tout déploiement
+  [ ] Sauvegarder le meilleur modèle (load_best_model)
+
+
+─────────────────────────────────────────────
+9. VOCABULAIRE CLÉ (pour les entretiens)
+─────────────────────────────────────────────
+  Convolution       : opération de filtrage sur une image
+  Feature map       : résultat d'une convolution (carte d'activation)
+  Kernel/Filtre     : petite matrice qui détecte un pattern
+  ReLU              : activation non-linéaire max(0,x)
+  MaxPooling        : réduction spatiale par maximum local
+  BatchNorm         : normalisation des activations inter-couches
+  GlobalAvgPool     : moyenne spatiale → remplace Flatten
+  Stride            : pas du filtre (1=dense, 2=sous-échantillonnage)
+  Padding           : ajout de zéros en bordure (same=même taille)
+  Overfitting CV    : train acc >> val acc → augmentation ou dropout
+  Transfer Learning : réutilisation de poids pré-entraînés
+  Fine-tuning       : adapter un modèle pré-entraîné à une tâche
+  Freeze/Unfreeze   : bloquer/débloquer les poids pour l'entraînement
+  ImageNet          : dataset de 1.2M images, 1000 classes
+  ResNet50          : réseau résiduel à 50 couches, 25M paramètres
+  Skip connections  : connexions résiduelles de ResNet
+  Grad-CAM          : visualisation des zones importantes (gradients)
+  Heatmap           : carte de chaleur superposée sur l'image
+  AUC-ROC           : aire sous la courbe ROC (détection médicale)
+  Sensitivity       : recall = TP/(TP+FN) → priorité en médecine
+  Specificity       : TN/(TN+FP) → patients sains bien identifiés
+  FN médical        : pneumonie non détectée → dangereux
+  Data augmentation : transformations artificielles pour enrichir le train
+  WeightedSampler   : rééchantillonnage pour équilibrer les classes
+
+
+─────────────────────────────────────────────
+10. RÉPONSES AUX QUESTIONS D'ENTRETIEN
+─────────────────────────────────────────────
+Q : "Pourquoi ResNet50 bat votre CNN from scratch ?"
+R : "ResNet50 est pré-entraîné sur ImageNet — 1.2M images générales.
+    Il a appris des représentations visuelles universelles (bords,
+    textures, formes). Ces compétences sont transférables aux radios
+    médicales. Notre CNN from scratch apprend depuis zéro avec
+    seulement 4 210 images — insuffisant pour capturer ces patterns
+    profonds. La stratégie 2 phases optimise ce transfert."
+
+Q : "Pourquoi un learning rate faible en Phase 2 ?"
+R : "En Phase 2, on dégèle layer4 qui contient des poids
+    pré-entraînés de qualité. Un lr élevé les détruirait —
+    c'est le catastrophic forgetting. lr=1e-4 permet des
+    ajustements fins qui adaptent les features aux radiographies
+    sans effacer ce qu'ImageNet a appris."
+
+Q : "À quoi sert Grad-CAM ?"
+R : "Grad-CAM visualise les zones de l'image qui influencent
+    la prédiction. En médecine, c'est indispensable pour valider
+    que le modèle regarde les bons endroits (infiltrats pulmonaires)
+    et non des artefacts. Notre modèle se concentre bien sur les
+    zones d'opacité — validation médicale confirmée."
+
+Q : "Pourquoi le Recall est-il la métrique prioritaire ici ?"
+R : "En détection médicale, un Faux Négatif (pneumonie non détectée)
+    est bien plus dangereux qu'un Faux Positif (examen inutile).
+    Notre ResNet50 atteint Recall=0.982 avec FN=14 vs CNN FN=123.
+    On peut aussi baisser le seuil de décision à 0.3 pour cibler
+    Recall >= 0.95 selon les exigences cliniques."
+
+Q : "Quelle différence entre WeightedRandomSampler et class_weight ?"
+R : "WeightedRandomSampler agit au niveau des données — il
+    rééchantillonne physiquement pour équilibrer les batches.
+    class_weight agit sur la loss function — il pénalise plus
+    les erreurs sur la classe minoritaire sans changer les données.
+    Les deux peuvent se combiner. En Computer Vision,
+    WeightedRandomSampler est souvent préféré."
+
+================================================================
+RÉSULTATS FINAUX PHASE 3
+  CNN from Scratch : AUC=0.9901 | F1=0.8837 | FN=123
+  ResNet50        : AUC=0.9983 | F1=0.9768 | FN=14
+  Réduction FN    : -88.6% grâce au Transfer Learning
+  Grad-CAM        : validation médicale des zones d'attention ✓
+
+PROCHAINE ÉTAPE : Phase 4 — Projet intégrateur MLOps
+  FastAPI · Docker · MLflow · CI/CD · monitoring drift
+================================================================

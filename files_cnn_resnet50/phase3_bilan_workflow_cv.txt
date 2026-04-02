@@ -1,0 +1,205 @@
+================================================================
+BILAN PHASE 3 — COMPUTER VISION + WORKFLOW RÉUTILISABLE
+================================================================
+
+─────────────────────────────────────────────
+1. CE QUE TU AS CONSTRUIT
+─────────────────────────────────────────────
+Pipeline Computer Vision complet bout-en-bout :
+
+  [Images radiographies brutes]
+       ↓
+  Exploration visuelle
+  → Distribution classes, tailles, exemples par classe
+       ↓
+  Preprocessing & Data Augmentation
+  → Resize, normalisation ImageNet, flip, rotation, ColorJitter
+  → WeightedRandomSampler pour compenser le déséquilibre
+       ↓
+  CNN from Scratch (baseline)
+  → 3 blocs Conv+BN+ReLU+Pool, GlobalAvgPool, classifier
+  → AUC = 0.9901, FN = 123
+       ↓
+  Transfer Learning ResNet50 (2 phases)
+  → Phase 1 : classifier seul (5 epochs, lr=1e-3)
+  → Phase 2 : layer4 + classifier (10 epochs, lr=1e-4)
+  → AUC = 0.9983, FN = 14
+       ↓
+  Grad-CAM
+  → Validation médicale des zones d'attention
+  → Le modèle regarde les infiltrats pulmonaires ✓
+
+
+─────────────────────────────────────────────
+2. COMPÉTENCES ACQUISES
+─────────────────────────────────────────────
+  ✓  Intuition CNN : convolution, ReLU, MaxPooling, BatchNorm
+  ✓  Preprocessing images : resize, normalisation, augmentation
+  ✓  Dataset PyTorch custom pour images médicales
+  ✓  WeightedRandomSampler : équilibrage des classes
+  ✓  CNN from scratch avec PyTorch
+  ✓  Transfer Learning ResNet50 en 2 phases
+  ✓  Stratégie freeze/unfreeze des couches
+  ✓  ReduceLROnPlateau : adaptation dynamique du learning rate
+  ✓  Grad-CAM : interprétabilité visuelle
+  ✓  Métriques médicales : AUC-ROC, Recall, FN
+  ✓  Seuil optimal pour contexte médical
+  ✓  Validation médicale des décisions du modèle
+
+
+─────────────────────────────────────────────
+3. WORKFLOW COMPUTER VISION RÉUTILISABLE
+─────────────────────────────────────────────
+
+ÉTAPE 1 — EXPLORATION
+  → Compter les images par classe → déséquilibre ?
+  → Visualiser des exemples par classe
+  → Vérifier les tailles → très variables → resize nécessaire
+  → Identifier les spécificités visuelles de chaque classe
+
+ÉTAPE 2 — PREPROCESSING
+  # Transformations standard
+  train_transform = transforms.Compose([
+      transforms.Resize((224, 224)),
+      transforms.RandomHorizontalFlip(p=0.5),
+      transforms.RandomRotation(degrees=10),
+      transforms.ColorJitter(brightness=0.2, contrast=0.2),
+      transforms.ToTensor(),
+      transforms.Normalize([0.485,0.456,0.406],
+                           [0.229,0.224,0.225])
+  ])
+  test_transform = transforms.Compose([
+      transforms.Resize((224, 224)),
+      transforms.ToTensor(),
+      transforms.Normalize([0.485,0.456,0.406],
+                           [0.229,0.224,0.225])
+  ])
+
+  # Dataset custom
+  class ImageDataset(Dataset):
+      def __init__(self, paths, labels, transform):
+          self.paths, self.labels, self.transform = paths, labels, transform
+      def __len__(self): return len(self.paths)
+      def __getitem__(self, idx):
+          img = Image.open(self.paths[idx]).convert("RGB")
+          return self.transform(img), torch.tensor(self.labels[idx])
+
+  # WeightedRandomSampler si déséquilibre
+  class_weights  = 1.0 / np.bincount(y_train)
+  sample_weights = class_weights[y_train]
+  sampler = WeightedRandomSampler(sample_weights, len(y_train))
+
+ÉTAPE 3 — BASELINE CNN
+  → Toujours commencer par un CNN simple
+  → 3 blocs Conv → GlobalAvgPool → Linear → Linear
+  → Adam, lr=1e-3, CrossEntropyLoss
+  → Surveiller AUC-ROC (pas seulement accuracy)
+
+ÉTAPE 4 — TRANSFER LEARNING (meilleure option)
+  # Choisir le bon modèle selon le domaine :
+  DOMAINE          MODÈLE RECOMMANDÉ
+  Médical/Radio →  ResNet50 ou DenseNet121 (CheXNet)
+  Histologie    →  EfficientNet pré-entraîné sur PathMNIST
+  Général       →  ResNet50, EfficientNetB0, ViT
+
+  # Stratégie 2 phases :
+  Phase 1 (5 epochs, lr=1e-3) :
+  → Geler tout sauf le classifier
+  → Apprendre la tâche sans détruire les features
+
+  Phase 2 (10 epochs, lr=1e-4) :
+  → Dégeler layer4 + classifier
+  → Adapter les features visuelles au domaine
+
+ÉTAPE 5 — ÉVALUATION MÉDICALE
+  → AUC-ROC : métrique principale
+  → Recall classe positive : priorité médicale
+  → Matrice de confusion : compter les FN
+  → Ajuster le seuil si FN trop élevé
+
+ÉTAPE 6 — GRAD-CAM
+  gradcam = GradCAM(model, model.layer4[-1])
+  cam, pred, probs = gradcam.generate(image_tensor)
+  → Superposer heatmap sur image originale
+  → Valider médicalement les zones activées
+
+
+─────────────────────────────────────────────
+4. RÈGLES D'OR DU COMPUTER VISION
+─────────────────────────────────────────────
+  1.  Transfer Learning = option par défaut
+      → Presque toujours meilleur que CNN from scratch
+      → Sauf si le domaine est très éloigné d'ImageNet
+
+  2.  Stratégie 2 phases obligatoire
+      → Phase 1 : classifier seul → Phase 2 : dernières couches
+      → lr 10× plus faible en Phase 2 → éviter catastrophic forgetting
+
+  3.  Data augmentation sur train UNIQUEMENT
+      → Jamais sur validation ou test
+      → Transformations médicalement cohérentes (pas de flip vertical
+        sur des radios pulmonaires → anatomie incorrecte)
+
+  4.  AUC-ROC = métrique principale en médecine
+      → Indépendante du seuil, robuste au déséquilibre
+      → L'accuracy peut être trompeuse
+
+  5.  Grad-CAM avant tout déploiement médical
+      → Valider que le modèle regarde les bons endroits
+      → Détecter les biais (modèle qui regarde le fond plutôt que
+        les poumons = biais de dataset)
+
+  6.  Seuil choisi selon l'objectif médical
+      → Pas mathématique → métier
+      → Pneumonie : Recall >= 0.95 prioritaire sur Precision
+
+  7.  WeightedRandomSampler > class_weight pour les images
+      → Équilibre les batches au niveau des données
+      → Plus stable sur les déséquilibres forts
+
+
+─────────────────────────────────────────────
+5. CE QUE TU METS SUR TON CV
+─────────────────────────────────────────────
+Projet : Détection de pneumonie sur radiographies (Computer Vision)
+  → CNN from scratch + Transfer Learning ResNet50 (PyTorch)
+  → 5 263 radiographies pulmonaires
+  → AUC-ROC = 0.9983 | FN réduit de 88.6% vs CNN scratch
+  → Data Augmentation + WeightedRandomSampler
+  → Grad-CAM : validation médicale des zones d'attention
+  → Stratégie fine-tuning 2 phases (freeze/unfreeze)
+  → GitHub : [lien de ton repo]
+
+
+─────────────────────────────────────────────
+6. COMPARAISON DES 3 PHASES DU PARCOURS
+─────────────────────────────────────────────
+PHASE 1 — ML Tabulaire (Credit Scoring) :
+  → XGBoost · sklearn Pipeline · SHAP
+  → Données structurées (chiffres)
+  → AUC-ROC = 0.8695 | Recall = 0.785
+
+PHASE 2 — NLP (Transcriptions médicales) :
+  → TF-IDF · Word2Vec · BioBERT
+  → Données textuelles
+  → F1-macro = 0.386 (TF-IDF gagne sur petit dataset)
+
+PHASE 3 — Computer Vision (Radiographies) :
+  → CNN from Scratch · ResNet50 · Grad-CAM
+  → Données images
+  → AUC-ROC = 0.9983 | FN réduit de 88.6%
+
+COMPÉTENCES TRANSVERSALES (toutes les phases) :
+  → Pipeline sans data leakage
+  → Métriques adaptées au contexte médical
+  → Interprétabilité (SHAP / Grad-CAM)
+  → Gestion du déséquilibre des classes
+  → Cross-validation et évaluation rigoureuse
+  → Transfer Learning / Fine-tuning
+  → Sauvegarde et déploiement des modèles
+
+================================================================
+PROCHAINE ÉTAPE : Phase 4 — Projet Intégrateur MLOps
+  FastAPI · Docker · MLflow · CI/CD · monitoring drift
+  Déployer un des 3 projets en production complète
+================================================================
